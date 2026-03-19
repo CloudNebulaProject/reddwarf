@@ -275,6 +275,11 @@ impl ZoneRuntime for MockRuntime {
         Ok(())
     }
 
+    async fn configure_zone_ip(&self, zone_name: &str, _network: &NetworkMode) -> Result<()> {
+        debug!("Mock: IP configured for zone: {}", zone_name);
+        Ok(())
+    }
+
     async fn teardown_network(&self, zone_name: &str, _network: &NetworkMode) -> Result<()> {
         debug!("Mock: network teardown for zone: {}", zone_name);
         Ok(())
@@ -289,6 +294,8 @@ impl ZoneRuntime for MockRuntime {
         self.create_zone(config).await?;
         self.install_zone(&config.zone_name).await?;
         self.boot_zone(&config.zone_name).await?;
+        self.configure_zone_ip(&config.zone_name, &config.network)
+            .await?;
         Ok(())
     }
 
@@ -356,6 +363,7 @@ mod tests {
             }),
             storage: ZoneStorageOpts::default(),
             lx_image_path: None,
+            bhyve_disk_image: None,
             processes: vec![],
             cpu_cap: None,
             memory_cap: None,
@@ -384,9 +392,7 @@ mod tests {
         rt.install_zone("stopped-zone").await.unwrap();
         // Zone is Installed, not Running
 
-        let result = rt
-            .exec_in_zone("stopped-zone", &["echo".to_string()])
-            .await;
+        let result = rt.exec_in_zone("stopped-zone", &["echo".to_string()]).await;
         assert!(result.is_err());
     }
 
@@ -394,9 +400,7 @@ mod tests {
     async fn test_exec_in_zone_not_found_errors() {
         let rt = MockRuntime::new(make_test_storage());
 
-        let result = rt
-            .exec_in_zone("nonexistent", &["echo".to_string()])
-            .await;
+        let result = rt.exec_in_zone("nonexistent", &["echo".to_string()]).await;
         assert!(matches!(
             result.unwrap_err(),
             RuntimeError::ZoneNotFound { .. }

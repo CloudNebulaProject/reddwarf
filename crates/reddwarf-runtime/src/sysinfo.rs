@@ -62,8 +62,7 @@ pub fn compute_node_resources(
     let capacity = detect_system_resources()?;
 
     let capacity_cpu_millicores = capacity.cpu_count as i64 * 1000;
-    let allocatable_cpu_millicores =
-        (capacity_cpu_millicores - reservation.cpu_millicores).max(0);
+    let allocatable_cpu_millicores = (capacity_cpu_millicores - reservation.cpu_millicores).max(0);
 
     let allocatable_memory_bytes =
         (capacity.total_memory_bytes as i64 - reservation.memory_bytes).max(0) as u64;
@@ -104,10 +103,7 @@ mod tests {
     fn test_detect_system_resources() {
         let res = detect_system_resources().expect("detection should succeed in test env");
         assert!(res.cpu_count > 0, "should detect at least 1 CPU");
-        assert!(
-            res.total_memory_bytes > 0,
-            "should detect nonzero memory"
-        );
+        assert!(res.total_memory_bytes > 0, "should detect nonzero memory");
     }
 
     #[test]
@@ -139,8 +135,7 @@ mod tests {
             cpu_millicores: 100,
             memory_bytes: 256 * 1024 * 1024,
         };
-        let nr = compute_node_resources(&reservation, 110)
-            .expect("should succeed in test env");
+        let nr = compute_node_resources(&reservation, 110).expect("should succeed in test env");
 
         let capacity_cpu_millis = nr.capacity.cpu_count as i64 * 1000;
         assert!(
@@ -164,8 +159,7 @@ mod tests {
             cpu_millicores: i64::MAX,
             memory_bytes: i64::MAX,
         };
-        let nr = compute_node_resources(&reservation, 110)
-            .expect("should succeed in test env");
+        let nr = compute_node_resources(&reservation, 110).expect("should succeed in test env");
 
         assert_eq!(nr.allocatable_cpu_millicores, 0);
         assert_eq!(nr.allocatable_memory_bytes, 0);

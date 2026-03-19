@@ -32,6 +32,7 @@ mod tests {
             }),
             storage: ZoneStorageOpts::default(),
             lx_image_path: image_path,
+            bhyve_disk_image: None,
             processes: vec![],
             cpu_cap: None,
             memory_cap: None,

@@ -31,10 +31,9 @@ impl ProbeExecutor {
                 .await
             {
                 Ok(outcome) => outcome,
-                Err(_) => ProbeOutcome::Failure(format!(
-                    "probe timed out after {}s",
-                    timeout.as_secs()
-                )),
+                Err(_) => {
+                    ProbeOutcome::Failure(format!("probe timed out after {}s", timeout.as_secs()))
+                }
             };
 
         ProbeResult {
@@ -108,10 +107,7 @@ impl ProbeExecutor {
         let mut stream = match TcpStream::connect(&addr).await {
             Ok(s) => s,
             Err(e) => {
-                return ProbeOutcome::Failure(format!(
-                    "HTTP connection to {} failed: {}",
-                    addr, e
-                ))
+                return ProbeOutcome::Failure(format!("HTTP connection to {} failed: {}", addr, e))
             }
         };
 
@@ -159,11 +155,15 @@ mod tests {
     use crate::mock::MockRuntime;
     use crate::storage::MockStorageEngine;
     use crate::traits::ZoneRuntime;
-    use crate::types::{StoragePoolConfig, ZoneBrand, ZoneConfig, ZoneStorageOpts, NetworkMode, EtherstubConfig};
+    use crate::types::{
+        EtherstubConfig, NetworkMode, StoragePoolConfig, ZoneBrand, ZoneConfig, ZoneStorageOpts,
+    };
     use tokio::net::TcpListener;
 
     fn make_test_runtime() -> Arc<MockRuntime> {
-        let storage = Arc::new(MockStorageEngine::new(StoragePoolConfig::from_pool("rpool")));
+        let storage = Arc::new(MockStorageEngine::new(StoragePoolConfig::from_pool(
+            "rpool",
+        )));
         Arc::new(MockRuntime::new(storage))
     }
 
@@ -181,6 +181,7 @@ mod tests {
             }),
             storage: ZoneStorageOpts::default(),
             lx_image_path: None,
+            bhyve_disk_image: None,
             processes: vec![],
             cpu_cap: None,
             memory_cap: None,
@@ -333,8 +334,7 @@ mod tests {
             if let Ok((mut stream, _)) = listener.accept().await {
                 let mut buf = [0u8; 1024];
                 let _ = stream.read(&mut buf).await;
-                let response =
-                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 5\r\n\r\nError";
+                let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 5\r\n\r\nError";
                 let _ = stream.write_all(response.as_bytes()).await;
             }
         });

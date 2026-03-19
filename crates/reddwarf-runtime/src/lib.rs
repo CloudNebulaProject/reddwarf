@@ -5,14 +5,16 @@ pub mod api_client;
 pub mod brand;
 pub mod command;
 pub mod controller;
+pub mod dns;
 pub mod error;
 #[cfg(target_os = "illumos")]
 pub mod illumos;
 pub mod mock;
 pub mod network;
 pub mod node_agent;
-pub mod probes;
 pub mod node_health;
+pub mod probes;
+pub mod service_controller;
 pub mod storage;
 pub mod sysinfo;
 pub mod traits;
@@ -20,9 +22,11 @@ pub mod types;
 pub mod zone;
 
 // Re-export primary types
+pub use dns::{DnsServer, DnsServerConfig};
 pub use error::{Result, RuntimeError};
 pub use mock::MockRuntime;
-pub use network::{CidrConfig, IpAllocation, Ipam};
+pub use network::{CidrConfig, IpAllocation, Ipam, NatManager};
+pub use service_controller::{ServiceController, ServiceControllerConfig};
 pub use traits::ZoneRuntime;
 pub use types::{
     ContainerProcess, DirectNicConfig, EtherstubConfig, FsMount, NetworkMode, StoragePoolConfig,

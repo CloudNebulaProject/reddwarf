@@ -23,9 +23,19 @@ impl std::fmt::Display for ProbeKind {
 /// The action a probe performs
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProbeAction {
-    Exec { command: Vec<String> },
-    HttpGet { path: String, port: u16, host: String, scheme: String },
-    TcpSocket { port: u16, host: String },
+    Exec {
+        command: Vec<String>,
+    },
+    HttpGet {
+        path: String,
+        port: u16,
+        host: String,
+        scheme: String,
+    },
+    TcpSocket {
+        port: u16,
+        host: String,
+    },
 }
 
 /// Extracted probe configuration for a single container + probe kind
@@ -132,9 +142,7 @@ pub fn extract_probes(container: &Container) -> Vec<ContainerProbeConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k8s_openapi::api::core::v1::{
-        ExecAction, HTTPGetAction, Probe, TCPSocketAction,
-    };
+    use k8s_openapi::api::core::v1::{ExecAction, HTTPGetAction, Probe, TCPSocketAction};
 
     #[test]
     fn test_extract_exec_probe() {
@@ -142,7 +150,11 @@ mod tests {
             name: "web".to_string(),
             liveness_probe: Some(Probe {
                 exec: Some(ExecAction {
-                    command: Some(vec!["/bin/sh".to_string(), "-c".to_string(), "exit 0".to_string()]),
+                    command: Some(vec![
+                        "/bin/sh".to_string(),
+                        "-c".to_string(),
+                        "exit 0".to_string(),
+                    ]),
                 }),
                 period_seconds: Some(5),
                 failure_threshold: Some(2),
@@ -157,7 +169,11 @@ mod tests {
         assert_eq!(
             probes[0].action,
             ProbeAction::Exec {
-                command: vec!["/bin/sh".to_string(), "-c".to_string(), "exit 0".to_string()]
+                command: vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    "exit 0".to_string()
+                ]
             }
         );
         assert_eq!(probes[0].period_seconds, 5);

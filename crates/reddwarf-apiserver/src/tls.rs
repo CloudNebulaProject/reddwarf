@@ -46,7 +46,10 @@ pub fn resolve_tls(mode: &TlsMode) -> miette::Result<Option<TlsMaterial>> {
             let key_path = data_dir.join("server-key.pem");
 
             if ca_path.exists() && cert_path.exists() && key_path.exists() {
-                info!("Loading existing TLS certificates from {}", data_dir.display());
+                info!(
+                    "Loading existing TLS certificates from {}",
+                    data_dir.display()
+                );
                 let ca_pem = std::fs::read(&ca_path)
                     .into_diagnostic()
                     .wrap_err_with(|| format!("failed to read CA cert at {}", ca_path.display()))?;
@@ -80,9 +83,7 @@ pub fn resolve_tls(mode: &TlsMode) -> miette::Result<Option<TlsMaterial>> {
         } => {
             let cert_pem = std::fs::read(cert_path)
                 .into_diagnostic()
-                .wrap_err_with(|| {
-                    format!("failed to read TLS cert at {}", cert_path.display())
-                })?;
+                .wrap_err_with(|| format!("failed to read TLS cert at {}", cert_path.display()))?;
             let key_pem = std::fs::read(key_path)
                 .into_diagnostic()
                 .wrap_err_with(|| format!("failed to read TLS key at {}", key_path.display()))?;
@@ -103,7 +104,9 @@ fn generate_self_signed(data_dir: &Path, san_entries: &[String]) -> miette::Resu
         .wrap_err_with(|| format!("failed to create TLS directory {}", data_dir.display()))?;
 
     // --- CA ---
-    let ca_key = KeyPair::generate().into_diagnostic().wrap_err("failed to generate CA key pair")?;
+    let ca_key = KeyPair::generate()
+        .into_diagnostic()
+        .wrap_err("failed to generate CA key pair")?;
 
     let mut ca_params = CertificateParams::new(vec!["Reddwarf CA".to_string()])
         .into_diagnostic()
@@ -177,7 +180,9 @@ mod tests {
             san_entries: vec!["localhost".to_string(), "127.0.0.1".to_string()],
         };
 
-        let material = resolve_tls(&mode).unwrap().expect("should produce material");
+        let material = resolve_tls(&mode)
+            .unwrap()
+            .expect("should produce material");
 
         assert!(!material.cert_pem.is_empty());
         assert!(!material.key_pem.is_empty());
@@ -227,7 +232,9 @@ mod tests {
             key_path: tls_dir.join("server-key.pem"),
         };
 
-        let material = resolve_tls(&mode).unwrap().expect("should produce material");
+        let material = resolve_tls(&mode)
+            .unwrap()
+            .expect("should produce material");
         assert!(!material.cert_pem.is_empty());
         assert!(!material.key_pem.is_empty());
         assert!(material.ca_pem.is_none());

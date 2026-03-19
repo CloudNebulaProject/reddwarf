@@ -1,8 +1,10 @@
 pub mod ipam;
+pub mod nat;
 pub mod types;
 
 pub use crate::types::{DirectNicConfig, EtherstubConfig, NetworkMode};
 pub use ipam::{CidrConfig, IpAllocation, Ipam};
+pub use nat::NatManager;
 
 /// Generate a VNIC name from pod namespace and name
 pub fn vnic_name_for_pod(namespace: &str, pod_name: &str) -> String {

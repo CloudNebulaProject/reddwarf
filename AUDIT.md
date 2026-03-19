@@ -1,6 +1,6 @@
 # Reddwarf Production Readiness Audit
 
-**Last updated:** 2026-02-14
+**Last updated:** 2026-03-19
 **Baseline commit:** `58171c7` (Add periodic reconciliation, node health checker, and graceful pod termination)
 
 ---
@@ -43,7 +43,7 @@
 |---|---|---|
 | Self-registration | DONE | Creates Node resource with allocatable CPU/memory |
 | Periodic heartbeat | DONE | 10-second interval, Ready condition |
-| Report zone states | NOT DONE | Heartbeat doesn't query actual zone states |
+| Report zone states | DONE | Heartbeat queries `list_zones()`, reports `reddwarf.io/zone-count` and `reddwarf.io/zone-summary` annotations |
 | Dynamic resource reporting | DONE | `sysinfo.rs` — detects CPU/memory via `sys-info`, capacity vs allocatable split with configurable reservations (`--system-reserved-cpu`, `--system-reserved-memory`, `--max-pods`). Done in `d3eb0b2` |
 
 ## 5. Main Binary
@@ -62,9 +62,9 @@
 |---|---|---|
 | Etherstub creation | DONE | `dladm create-etherstub` |
 | VNIC per zone | DONE | `dladm create-vnic -l etherstub` |
-| ipadm IP assignment | PARTIAL | IP set in zonecfg `allowed-address` but no explicit `ipadm create-addr` call |
+| ipadm IP assignment | DONE | `configure_zone_ip()` runs `ipadm create-if`, `ipadm create-addr`, `route add default` inside zone via `zlogin` after boot |
 | IPAM | DONE | Sequential alloc, idempotent, persistent, pool exhaustion handling |
-| Service ClusterIP / NAT | NOT DONE | Services stored at API level but no backend controller, no ipnat rules, no proxy, no DNS |
+| Service ClusterIP / NAT | DONE | ClusterIP IPAM allocation on service create/delete, `ServiceController` watches events + periodic reconcile, `NatManager` generates ipnat rdr rules, embedded `DnsServer` resolves `{svc}.{ns}.svc.cluster.local` → ClusterIP |
 
 ## 7. Scheduler
 
@@ -88,7 +88,7 @@
 - [x] Graceful pod termination — done in `58171c7`
 
 ### Medium (limits functionality)
-- [ ] Service networking — no ClusterIP, no NAT/proxy, no DNS
+- [x] Service networking — ClusterIP IPAM, ServiceController endpoint tracking, ipnat NAT rules, embedded DNS server
 - [x] Health probes — exec/HTTP/TCP liveness/readiness/startup probes via zlogin
 - [ ] Image management — no pull/registry, no `.zar` support, no golden image bootstrap
 - [x] Dynamic node resources — done in `d3eb0b2`
@@ -96,4 +96,4 @@
 ### Low (nice to have)
 - [x] Zone brand scheduling filter — done in `4c7f50a`
 - [x] ShuttingDown to Terminating mapping fix — done in `58171c7`
-- [ ] bhyve brand — type exists but no implementation
+- [x] bhyve brand — `ZoneBrand::Bhyve`, install args, zonecfg device generation, controller brand selection

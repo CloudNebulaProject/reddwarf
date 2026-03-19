@@ -53,8 +53,40 @@ pub async fn create_service(
 ) -> Result<Response> {
     info!("Creating service in namespace: {}", namespace);
 
-    service.metadata.namespace = Some(namespace);
+    service.metadata.namespace = Some(namespace.clone());
     validate_resource(&service)?;
+
+    // Allocate a ClusterIP if service IPAM is configured and no ClusterIP is set
+    if let Some(ref ipam) = state.service_ipam {
+        let name = service.metadata.name.as_deref().unwrap_or("unknown");
+        let has_cluster_ip = service
+            .spec
+            .as_ref()
+            .and_then(|s| s.cluster_ip.as_ref())
+            .is_some_and(|ip| !ip.is_empty() && ip != "None");
+
+        if !has_cluster_ip {
+            match ipam.allocate(&namespace, name) {
+                Ok(alloc) => {
+                    let spec = service.spec.get_or_insert_with(Default::default);
+                    spec.cluster_ip = Some(alloc.ip_address.to_string());
+                    spec.cluster_ips = Some(vec![alloc.ip_address.to_string()]);
+                    info!(
+                        "Allocated ClusterIP {} for service {}/{}",
+                        alloc.ip_address, namespace, name
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "Failed to allocate ClusterIP for {}/{}: {}",
+                        namespace,
+                        name,
+                        e
+                    );
+                }
+            }
+        }
+    }
 
     let created = create_resource(&state, service).await?;
 
@@ -86,9 +118,21 @@ pub async fn delete_service(
     info!("Deleting service: {}/{}", namespace, name);
 
     let gvk = GroupVersionKind::from_api_version_kind("v1", "Service");
-    let key = ResourceKey::new(gvk, namespace, name.clone());
+    let key = ResourceKey::new(gvk, namespace.clone(), name.clone());
 
     delete_resource(&state, &key).await?;
+
+    // Release ClusterIP allocation
+    if let Some(ref ipam) = state.service_ipam {
+        if let Err(e) = ipam.release(&namespace, &name) {
+            tracing::warn!(
+                "Failed to release ClusterIP for {}/{}: {}",
+                namespace,
+                name,
+                e
+            );
+        }
+    }
 
     Ok(status_deleted(&name, "Service"))
 }

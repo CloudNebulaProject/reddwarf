@@ -3,12 +3,15 @@ use crate::error::{Result, RuntimeError};
 use crate::sysinfo::{
     compute_node_resources, format_memory_quantity, NodeResources, ResourceReservation,
 };
+use crate::traits::ZoneRuntime;
+use crate::types::ZoneInfo;
 use k8s_openapi::api::core::v1::{Node, NodeAddress, NodeCondition, NodeStatus};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -51,10 +54,23 @@ pub struct NodeAgent {
     config: NodeAgentConfig,
     /// Detected system resources (None if detection failed at startup).
     detected: Option<NodeResources>,
+    /// Zone runtime for querying zone states during heartbeat
+    runtime: Option<Arc<dyn ZoneRuntime>>,
+    /// Cached zone info from last heartbeat
+    cached_zones: Mutex<Vec<ZoneInfo>>,
 }
 
 impl NodeAgent {
     pub fn new(api_client: Arc<ApiClient>, config: NodeAgentConfig) -> Self {
+        Self::with_runtime(api_client, config, None)
+    }
+
+    /// Create a node agent with a zone runtime for zone state reporting
+    pub fn with_runtime(
+        api_client: Arc<ApiClient>,
+        config: NodeAgentConfig,
+        runtime: Option<Arc<dyn ZoneRuntime>>,
+    ) -> Self {
         let reservation = ResourceReservation {
             cpu_millicores: config.system_reserved_cpu_millicores,
             memory_bytes: config.system_reserved_memory_bytes,
@@ -85,6 +101,8 @@ impl NodeAgent {
             api_client,
             config,
             detected,
+            runtime,
+            cached_zones: Mutex::new(Vec::new()),
         }
     }
 
@@ -98,6 +116,24 @@ impl NodeAgent {
             api_client,
             config,
             detected,
+            runtime: None,
+            cached_zones: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[cfg(test)]
+    fn new_with_runtime_and_detected(
+        api_client: Arc<ApiClient>,
+        config: NodeAgentConfig,
+        detected: Option<NodeResources>,
+        runtime: Option<Arc<dyn ZoneRuntime>>,
+    ) -> Self {
+        Self {
+            api_client,
+            config,
+            detected,
+            runtime,
+            cached_zones: Mutex::new(Vec::new()),
         }
     }
 
@@ -105,7 +141,9 @@ impl NodeAgent {
     pub async fn register(&self) -> Result<()> {
         info!("Registering node '{}'", self.config.node_name);
 
-        let node = self.build_node();
+        let zones = self.cached_zones.lock().await;
+        let node = self.build_node(&zones);
+        drop(zones);
 
         match self.api_client.create_node(&node).await {
             Ok(_) => {
@@ -154,7 +192,23 @@ impl NodeAgent {
 
     /// Send a heartbeat by updating node status
     async fn heartbeat(&self) -> Result<()> {
-        let node = self.build_node();
+        // Query zone states if runtime is available
+        if let Some(ref runtime) = self.runtime {
+            match runtime.list_zones().await {
+                Ok(zones) => {
+                    let mut cached = self.cached_zones.lock().await;
+                    *cached = zones;
+                }
+                Err(e) => {
+                    warn!("Failed to list zones for heartbeat: {}", e);
+                    // Keep previous cached state
+                }
+            }
+        }
+
+        let zones = self.cached_zones.lock().await;
+        let node = self.build_node(&zones);
+        drop(zones);
 
         self.api_client
             .update_node_status(&self.config.node_name, &node)
@@ -165,7 +219,7 @@ impl NodeAgent {
     }
 
     /// Build the Node resource with current status
-    fn build_node(&self) -> Node {
+    fn build_node(&self, zones: &[ZoneInfo]) -> Node {
         let hostname = self.config.node_name.clone();
 
         let (capacity, allocatable) = if let Some(ref nr) = self.detected {
@@ -210,6 +264,28 @@ impl NodeAgent {
             (capacity, allocatable)
         };
 
+        // Build zone summary annotations
+        let annotations = if !zones.is_empty() {
+            let mut state_counts: BTreeMap<String, u32> = BTreeMap::new();
+            for zone in zones {
+                *state_counts.entry(zone.state.to_string()).or_insert(0) += 1;
+            }
+            let summary = serde_json::to_string(&state_counts).unwrap_or_default();
+            Some(
+                [
+                    (
+                        "reddwarf.io/zone-count".to_string(),
+                        zones.len().to_string(),
+                    ),
+                    ("reddwarf.io/zone-summary".to_string(), summary),
+                ]
+                .into_iter()
+                .collect(),
+            )
+        } else {
+            None
+        };
+
         Node {
             metadata: ObjectMeta {
                 name: Some(self.config.node_name.clone()),
@@ -228,6 +304,7 @@ impl NodeAgent {
                     .into_iter()
                     .collect(),
                 ),
+                annotations,
                 ..Default::default()
             },
             status: Some(NodeStatus {
@@ -279,7 +356,7 @@ mod tests {
             NodeAgentConfig::new("test-node".to_string(), "http://127.0.0.1:6443".to_string());
         let agent = NodeAgent::new(api_client, config);
 
-        let node = agent.build_node();
+        let node = agent.build_node(&[]);
 
         assert_eq!(node.metadata.name, Some("test-node".to_string()));
         let status = node.status.unwrap();
@@ -297,7 +374,7 @@ mod tests {
             NodeAgentConfig::new("test-node".to_string(), "http://127.0.0.1:6443".to_string());
         let agent = NodeAgent::new(api_client, config);
 
-        let node = agent.build_node();
+        let node = agent.build_node(&[]);
         let status = node.status.unwrap();
 
         // Check allocatable has all keys
@@ -325,9 +402,12 @@ mod tests {
         let agent = NodeAgent::new(api_client, config);
 
         // Agent should have detected resources (we're on a real host)
-        assert!(agent.detected.is_some(), "detection should succeed in tests");
+        assert!(
+            agent.detected.is_some(),
+            "detection should succeed in tests"
+        );
 
-        let node = agent.build_node();
+        let node = agent.build_node(&[]);
         let status = node.status.unwrap();
         let cap = status.capacity.unwrap();
         let alloc = status.allocatable.unwrap();
@@ -335,9 +415,8 @@ mod tests {
         // Allocatable CPU (millicores) should be less than capacity CPU (whole cores)
         let cap_cpu_m = reddwarf_core::resources::ResourceQuantities::parse_cpu(&cap["cpu"].0)
             .expect("valid cpu");
-        let alloc_cpu_m =
-            reddwarf_core::resources::ResourceQuantities::parse_cpu(&alloc["cpu"].0)
-                .expect("valid cpu");
+        let alloc_cpu_m = reddwarf_core::resources::ResourceQuantities::parse_cpu(&alloc["cpu"].0)
+            .expect("valid cpu");
         assert!(
             alloc_cpu_m < cap_cpu_m,
             "allocatable CPU {}m should be less than capacity {}m",
@@ -346,9 +425,8 @@ mod tests {
         );
 
         // Allocatable memory should be less than capacity memory
-        let cap_mem =
-            reddwarf_core::resources::ResourceQuantities::parse_memory(&cap["memory"].0)
-                .expect("valid mem");
+        let cap_mem = reddwarf_core::resources::ResourceQuantities::parse_memory(&cap["memory"].0)
+            .expect("valid mem");
         let alloc_mem =
             reddwarf_core::resources::ResourceQuantities::parse_memory(&alloc["memory"].0)
                 .expect("valid mem");
@@ -368,10 +446,13 @@ mod tests {
         config.supported_brands = vec!["reddwarf".into(), "lx".into()];
         let agent = NodeAgent::new(api_client, config);
 
-        let node = agent.build_node();
+        let node = agent.build_node(&[]);
 
         let labels = node.metadata.labels.unwrap();
-        assert_eq!(labels.get("reddwarf.io/zone-brands").unwrap(), "reddwarf,lx");
+        assert_eq!(
+            labels.get("reddwarf.io/zone-brands").unwrap(),
+            "reddwarf,lx"
+        );
     }
 
     #[test]
@@ -381,7 +462,7 @@ mod tests {
             NodeAgentConfig::new("test-node".to_string(), "http://127.0.0.1:6443".to_string());
         let agent = NodeAgent::new(api_client, config);
 
-        let node = agent.build_node();
+        let node = agent.build_node(&[]);
 
         let labels = node.metadata.labels.unwrap();
         assert_eq!(labels.get("reddwarf.io/zone-brands").unwrap(), "reddwarf");
@@ -395,7 +476,7 @@ mod tests {
         // Simulate detection failure
         let agent = NodeAgent::new_with_detected(api_client, config, None);
 
-        let node = agent.build_node();
+        let node = agent.build_node(&[]);
         let status = node.status.unwrap();
         let alloc = status.allocatable.unwrap();
         let cap = status.capacity.unwrap();
@@ -412,5 +493,61 @@ mod tests {
             .unwrap_or_else(|_| "1".to_string());
         assert_eq!(alloc["cpu"].0, expected_cpu);
         assert_eq!(cap["cpu"].0, expected_cpu);
+    }
+
+    #[test]
+    fn test_build_node_with_zone_info() {
+        let api_client = Arc::new(ApiClient::new("http://127.0.0.1:6443"));
+        let config =
+            NodeAgentConfig::new("test-node".to_string(), "http://127.0.0.1:6443".to_string());
+        let agent = NodeAgent::new(api_client, config);
+
+        let zones = vec![
+            ZoneInfo {
+                zone_name: "pod-a".to_string(),
+                zone_id: Some(1),
+                state: crate::types::ZoneState::Running,
+                zonepath: "/zones/pod-a".to_string(),
+                brand: "reddwarf".to_string(),
+                uuid: String::new(),
+            },
+            ZoneInfo {
+                zone_name: "pod-b".to_string(),
+                zone_id: Some(2),
+                state: crate::types::ZoneState::Running,
+                zonepath: "/zones/pod-b".to_string(),
+                brand: "reddwarf".to_string(),
+                uuid: String::new(),
+            },
+            ZoneInfo {
+                zone_name: "pod-c".to_string(),
+                zone_id: None,
+                state: crate::types::ZoneState::Installed,
+                zonepath: "/zones/pod-c".to_string(),
+                brand: "lx".to_string(),
+                uuid: String::new(),
+            },
+        ];
+
+        let node = agent.build_node(&zones);
+
+        let annotations = node.metadata.annotations.unwrap();
+        assert_eq!(annotations.get("reddwarf.io/zone-count").unwrap(), "3");
+        let summary: BTreeMap<String, u32> =
+            serde_json::from_str(annotations.get("reddwarf.io/zone-summary").unwrap()).unwrap();
+        assert_eq!(summary.get("running"), Some(&2));
+        assert_eq!(summary.get("installed"), Some(&1));
+    }
+
+    #[test]
+    fn test_build_node_no_zones_no_annotations() {
+        let api_client = Arc::new(ApiClient::new("http://127.0.0.1:6443"));
+        let config =
+            NodeAgentConfig::new("test-node".to_string(), "http://127.0.0.1:6443".to_string());
+        let agent = NodeAgent::new(api_client, config);
+
+        let node = agent.build_node(&[]);
+
+        assert!(node.metadata.annotations.is_none());
     }
 }

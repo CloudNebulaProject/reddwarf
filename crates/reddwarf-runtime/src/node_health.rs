@@ -94,11 +94,7 @@ impl NodeHealthChecker {
 
     /// Check a single node's heartbeat and mark it NotReady if stale
     async fn check_node(&self, node_name: &str, node: &Node) -> Result<()> {
-        let conditions = match node
-            .status
-            .as_ref()
-            .and_then(|s| s.conditions.as_ref())
-        {
+        let conditions = match node.status.as_ref().and_then(|s| s.conditions.as_ref()) {
             Some(c) => c,
             None => {
                 debug!("Node {} has no conditions, skipping", node_name);
@@ -218,9 +214,7 @@ mod tests {
                     reason: Some("KubeletReady".to_string()),
                     message: Some("node agent is healthy".to_string()),
                     last_heartbeat_time: Some(Time(heartbeat_time)),
-                    last_transition_time: Some(Time(
-                        Utc::now() - chrono::Duration::seconds(3600),
-                    )),
+                    last_transition_time: Some(Time(Utc::now() - chrono::Duration::seconds(3600))),
                 }]),
                 ..Default::default()
             }),
@@ -242,9 +236,7 @@ mod tests {
                     reason: Some("NodeStatusUnknown".to_string()),
                     message: Some("Node heartbeat not received".to_string()),
                     last_heartbeat_time: Some(Time(heartbeat_time)),
-                    last_transition_time: Some(Time(
-                        Utc::now() - chrono::Duration::seconds(100),
-                    )),
+                    last_transition_time: Some(Time(Utc::now() - chrono::Duration::seconds(100))),
                 }]),
                 ..Default::default()
             }),

@@ -156,7 +156,9 @@ pub enum RuntimeError {
     },
 
     /// Health probe failed
-    #[error("Health probe failed for container '{container_name}' in zone '{zone_name}': {message}")]
+    #[error(
+        "Health probe failed for container '{container_name}' in zone '{zone_name}': {message}"
+    )]
     #[diagnostic(
         code(reddwarf::runtime::probe_failed),
         help("Check that the probe target is reachable inside the zone. Failure count: {failure_count}/{failure_threshold}. Verify the application is running and the probe command/port/path is correct")
