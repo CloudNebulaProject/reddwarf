@@ -30,47 +30,65 @@ pub struct IpAllocation {
 
 /// IPAM (IP Address Management) backed by a KVStore
 ///
-/// Storage keys:
-/// - `ipam/_cidr` → the CIDR string (e.g. "10.88.0.0/16")
-/// - `ipam/alloc/{ip}` → `"{namespace}/{pod_name}"`
+/// Storage keys (with default "ipam" prefix):
+/// - `{prefix}/_cidr` → the CIDR string (e.g. "10.88.0.0/16")
+/// - `{prefix}/alloc/{ip}` → `"{namespace}/{name}"`
 pub struct Ipam {
     storage: Arc<dyn KVStore>,
     cidr: CidrConfig,
+    /// Storage key for CIDR config
+    #[allow(dead_code)]
+    cidr_key: Vec<u8>,
+    /// Storage key prefix for allocations
+    alloc_prefix: Vec<u8>,
 }
 
-const IPAM_CIDR_KEY: &[u8] = b"ipam/_cidr";
-const IPAM_ALLOC_PREFIX: &[u8] = b"ipam/alloc/";
-
 impl Ipam {
-    /// Create a new IPAM instance, persisting the CIDR config
+    /// Create a new IPAM instance with default "ipam" prefix, persisting the CIDR config
     pub fn new(storage: Arc<dyn KVStore>, cidr_str: &str) -> Result<Self> {
-        let cidr = parse_cidr(cidr_str)?;
-
-        // Persist the CIDR configuration
-        storage.put(IPAM_CIDR_KEY, cidr_str.as_bytes())?;
-
-        debug!(
-            "IPAM initialized: network={}, gateway={}, first_host={}, broadcast={}, prefix_len={}",
-            cidr.network, cidr.gateway, cidr.first_host, cidr.broadcast, cidr.prefix_len
-        );
-
-        Ok(Self { storage, cidr })
+        Self::with_prefix(storage, cidr_str, "ipam")
     }
 
-    /// Allocate an IP for a pod. Idempotent: returns existing allocation if one exists.
-    pub fn allocate(&self, namespace: &str, pod_name: &str) -> Result<IpAllocation> {
-        let pod_key = format!("{}/{}", namespace, pod_name);
+    /// Create a new IPAM instance with a custom storage key prefix
+    pub fn with_prefix(storage: Arc<dyn KVStore>, cidr_str: &str, prefix: &str) -> Result<Self> {
+        let cidr = parse_cidr(cidr_str)?;
 
-        // Check if this pod already has an allocation
-        let allocations = self.storage.scan(IPAM_ALLOC_PREFIX)?;
+        let cidr_key = format!("{}/_cidr", prefix).into_bytes();
+        let alloc_prefix = format!("{}/alloc/", prefix).into_bytes();
+
+        // Persist the CIDR configuration
+        storage.put(&cidr_key, cidr_str.as_bytes())?;
+
+        debug!(
+            "IPAM ({}) initialized: network={}, gateway={}, first_host={}, broadcast={}, prefix_len={}",
+            prefix, cidr.network, cidr.gateway, cidr.first_host, cidr.broadcast, cidr.prefix_len
+        );
+
+        Ok(Self {
+            storage,
+            cidr,
+            cidr_key,
+            alloc_prefix,
+        })
+    }
+
+    /// Allocate an IP for a resource. Idempotent: returns existing allocation if one exists.
+    pub fn allocate(&self, namespace: &str, name: &str) -> Result<IpAllocation> {
+        let resource_key = format!("{}/{}", namespace, name);
+        let prefix_len = self.alloc_prefix.len();
+
+        // Check if this resource already has an allocation
+        let allocations = self.storage.scan(&self.alloc_prefix)?;
         for (key, value) in &allocations {
-            let existing_pod = String::from_utf8_lossy(value);
-            if existing_pod == pod_key {
-                // Parse the IP from the key: "ipam/alloc/{ip}"
+            let existing = String::from_utf8_lossy(value);
+            if existing == resource_key {
                 let key_str = String::from_utf8_lossy(key);
-                let ip_str = &key_str[IPAM_ALLOC_PREFIX.len()..];
+                let ip_str = &key_str[prefix_len..];
                 if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
-                    debug!("IPAM: returning existing allocation {} for {}", ip, pod_key);
+                    debug!(
+                        "IPAM: returning existing allocation {} for {}",
+                        ip, resource_key
+                    );
                     return Ok(IpAllocation {
                         ip_address: ip,
                         gateway: self.cidr.gateway,
@@ -85,7 +103,7 @@ impl Ipam {
             .iter()
             .filter_map(|(key, _)| {
                 let key_str = String::from_utf8_lossy(key);
-                let ip_str = &key_str[IPAM_ALLOC_PREFIX.len()..];
+                let ip_str = &key_str[prefix_len..];
                 ip_str.parse::<Ipv4Addr>().ok()
             })
             .collect();
@@ -101,10 +119,12 @@ impl Ipam {
 
             if !allocated.contains(&candidate) {
                 // Allocate this IP
-                let alloc_key = format!("ipam/alloc/{}", candidate);
-                self.storage.put(alloc_key.as_bytes(), pod_key.as_bytes())?;
+                let alloc_key_str = String::from_utf8_lossy(&self.alloc_prefix);
+                let alloc_key = format!("{}{}", alloc_key_str, candidate);
+                self.storage
+                    .put(alloc_key.as_bytes(), resource_key.as_bytes())?;
 
-                debug!("IPAM: allocated {} for {}", candidate, pod_key);
+                debug!("IPAM: allocated {} for {}", candidate, resource_key);
                 return Ok(IpAllocation {
                     ip_address: candidate,
                     gateway: self.cidr.gateway,
@@ -116,36 +136,38 @@ impl Ipam {
         }
     }
 
-    /// Release the IP allocated to a pod
-    pub fn release(&self, namespace: &str, pod_name: &str) -> Result<Option<Ipv4Addr>> {
-        let pod_key = format!("{}/{}", namespace, pod_name);
+    /// Release the IP allocated to a resource
+    pub fn release(&self, namespace: &str, name: &str) -> Result<Option<Ipv4Addr>> {
+        let resource_key = format!("{}/{}", namespace, name);
+        let prefix_len = self.alloc_prefix.len();
 
-        let allocations = self.storage.scan(IPAM_ALLOC_PREFIX)?;
+        let allocations = self.storage.scan(&self.alloc_prefix)?;
         for (key, value) in &allocations {
-            let existing_pod = String::from_utf8_lossy(value);
-            if existing_pod == pod_key {
+            let existing = String::from_utf8_lossy(value);
+            if existing == resource_key {
                 let key_str = String::from_utf8_lossy(key);
-                let ip_str = &key_str[IPAM_ALLOC_PREFIX.len()..];
+                let ip_str = &key_str[prefix_len..];
                 let ip = ip_str.parse::<Ipv4Addr>().ok();
 
                 self.storage.delete(key)?;
-                debug!("IPAM: released {:?} for {}", ip, pod_key);
+                debug!("IPAM: released {:?} for {}", ip, resource_key);
                 return Ok(ip);
             }
         }
 
-        debug!("IPAM: no allocation found for {}", pod_key);
+        debug!("IPAM: no allocation found for {}", resource_key);
         Ok(None)
     }
 
     /// Get all current allocations
     pub fn get_all_allocations(&self) -> Result<BTreeMap<Ipv4Addr, String>> {
-        let allocations = self.storage.scan(IPAM_ALLOC_PREFIX)?;
+        let prefix_len = self.alloc_prefix.len();
+        let allocations = self.storage.scan(&self.alloc_prefix)?;
         let mut result = BTreeMap::new();
 
         for (key, value) in &allocations {
             let key_str = String::from_utf8_lossy(key);
-            let ip_str = &key_str[IPAM_ALLOC_PREFIX.len()..];
+            let ip_str = &key_str[prefix_len..];
             if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
                 result.insert(ip, String::from_utf8_lossy(value).into_owned());
             }

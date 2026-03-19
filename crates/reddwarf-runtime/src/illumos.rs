@@ -1,3 +1,4 @@
+use crate::brand::bhyve::bhyve_install_args;
 use crate::brand::lx::lx_install_args;
 use crate::command::{exec, CommandOutput};
 use crate::error::Result;
@@ -159,6 +160,74 @@ impl ZoneRuntime for IllumosRuntime {
         Ok(())
     }
 
+    async fn configure_zone_ip(&self, zone_name: &str, network: &NetworkMode) -> Result<()> {
+        let (vnic_name, ip_address, prefix_len, gateway) = match network {
+            NetworkMode::Etherstub(cfg) => (
+                &cfg.vnic_name,
+                &cfg.ip_address,
+                cfg.prefix_len,
+                &cfg.gateway,
+            ),
+            NetworkMode::Direct(cfg) => (
+                &cfg.vnic_name,
+                &cfg.ip_address,
+                cfg.prefix_len,
+                &cfg.gateway,
+            ),
+        };
+
+        info!(
+            "Configuring IP {} on {} in zone {}",
+            ip_address, vnic_name, zone_name
+        );
+
+        // Create the IP interface
+        self.exec_in_zone(
+            zone_name,
+            &[
+                "ipadm".to_string(),
+                "create-if".to_string(),
+                "-t".to_string(),
+                vnic_name.clone(),
+            ],
+        )
+        .await
+        .map_err(|e| RuntimeError::network_error(format!("ipadm create-if failed: {}", e)))?;
+
+        // Assign a static IP address
+        self.exec_in_zone(
+            zone_name,
+            &[
+                "ipadm".to_string(),
+                "create-addr".to_string(),
+                "-T".to_string(),
+                "static".to_string(),
+                "-a".to_string(),
+                format!("{}/{}", ip_address, prefix_len),
+                format!("{}/v4", vnic_name),
+            ],
+        )
+        .await
+        .map_err(|e| RuntimeError::network_error(format!("ipadm create-addr failed: {}", e)))?;
+
+        // Add default route
+        self.exec_in_zone(
+            zone_name,
+            &[
+                "route".to_string(),
+                "-p".to_string(),
+                "add".to_string(),
+                "default".to_string(),
+                gateway.clone(),
+            ],
+        )
+        .await
+        .map_err(|e| RuntimeError::network_error(format!("route add default failed: {}", e)))?;
+
+        info!("IP configuration complete for zone: {}", zone_name);
+        Ok(())
+    }
+
     async fn teardown_network(&self, zone_name: &str, network: &NetworkMode) -> Result<()> {
         info!("Tearing down network for zone: {}", zone_name);
 
@@ -183,18 +252,34 @@ impl ZoneRuntime for IllumosRuntime {
             .await?;
         self.create_zone(config).await?;
 
-        // LX brand needs image path for install
-        if config.brand == ZoneBrand::Lx {
-            let args = lx_install_args(config)?;
-            let mut cmd_args = vec!["-z", &config.zone_name, "install"];
-            let str_args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-            cmd_args.extend(str_args);
-            exec("zoneadm", &cmd_args).await?;
-        } else {
-            self.install_zone(&config.zone_name).await?;
+        // Brand-specific install
+        match config.brand {
+            ZoneBrand::Lx => {
+                let args = lx_install_args(config)?;
+                let mut cmd_args = vec!["-z", &config.zone_name, "install"];
+                let str_args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+                cmd_args.extend(str_args);
+                exec("zoneadm", &cmd_args).await?;
+            }
+            ZoneBrand::Bhyve => {
+                let args = bhyve_install_args(config)?;
+                let mut cmd_args = vec!["-z", &config.zone_name, "install"];
+                let str_args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+                cmd_args.extend(str_args);
+                exec("zoneadm", &cmd_args).await?;
+            }
+            ZoneBrand::Reddwarf => {
+                self.install_zone(&config.zone_name).await?;
+            }
         }
 
         self.boot_zone(&config.zone_name).await?;
+
+        // Brief pause to let the zone finish booting before configuring IP
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+        self.configure_zone_ip(&config.zone_name, &config.network)
+            .await?;
 
         info!("Zone provisioned: {}", config.zone_name);
         Ok(())

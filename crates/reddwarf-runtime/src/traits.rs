@@ -64,6 +64,12 @@ pub trait ZoneRuntime: Send + Sync {
     /// Set up network for a zone
     async fn setup_network(&self, zone_name: &str, network: &NetworkMode) -> Result<()>;
 
+    /// Configure IP address inside a running zone via ipadm
+    ///
+    /// Must be called after the zone is booted. Creates the IP interface,
+    /// assigns a static address, and configures the default route.
+    async fn configure_zone_ip(&self, zone_name: &str, network: &NetworkMode) -> Result<()>;
+
     /// Tear down network for a zone
     async fn teardown_network(&self, zone_name: &str, network: &NetworkMode) -> Result<()>;
 

@@ -134,26 +134,20 @@ impl ApiServer {
                     .await
             }
             Some(material) => {
-                info!(
-                    "Starting API server on {} (HTTPS)",
-                    self.config.listen_addr
-                );
+                info!("Starting API server on {} (HTTPS)", self.config.listen_addr);
                 let rustls_config = axum_server::tls_rustls::RustlsConfig::from_pem(
                     material.cert_pem,
                     material.key_pem,
                 )
                 .await
-                .map_err(|e| {
-                    std::io::Error::other(format!("failed to build RustlsConfig: {e}"))
-                })?;
+                .map_err(|e| std::io::Error::other(format!("failed to build RustlsConfig: {e}")))?;
 
                 let handle = axum_server::Handle::new();
                 let shutdown_handle = handle.clone();
 
                 tokio::spawn(async move {
                     token.cancelled().await;
-                    shutdown_handle
-                        .graceful_shutdown(Some(std::time::Duration::from_secs(10)));
+                    shutdown_handle.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
                 });
 
                 axum_server::bind_rustls(self.config.listen_addr, rustls_config)

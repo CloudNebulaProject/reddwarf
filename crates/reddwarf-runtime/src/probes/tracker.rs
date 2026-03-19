@@ -268,7 +268,9 @@ mod tests {
     use std::sync::Arc;
 
     fn make_test_runtime() -> Arc<MockRuntime> {
-        let storage = Arc::new(MockStorageEngine::new(StoragePoolConfig::from_pool("rpool")));
+        let storage = Arc::new(MockStorageEngine::new(StoragePoolConfig::from_pool(
+            "rpool",
+        )));
         Arc::new(MockRuntime::new(storage))
     }
 
@@ -286,6 +288,7 @@ mod tests {
             }),
             storage: ZoneStorageOpts::default(),
             lx_image_path: None,
+            bhyve_disk_image: None,
             processes: vec![],
             cpu_cap: None,
             memory_cap: None,

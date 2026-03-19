@@ -1,5 +1,6 @@
+use crate::brand::bhyve::bhyve_zonecfg_lines;
 use crate::error::Result;
-use crate::types::{NetworkMode, ZoneConfig};
+use crate::types::{NetworkMode, ZoneBrand, ZoneConfig};
 
 /// Generate a zonecfg command file from a ZoneConfig
 pub fn generate_zonecfg(config: &ZoneConfig) -> Result<String> {
@@ -45,6 +46,13 @@ pub fn generate_zonecfg(config: &ZoneConfig) -> Result<String> {
         lines.push("end".to_string());
     }
 
+    // Bhyve-specific device configuration
+    if config.brand == ZoneBrand::Bhyve {
+        for line in bhyve_zonecfg_lines(config) {
+            lines.push(line);
+        }
+    }
+
     // Filesystem mounts
     for mount in &config.fs_mounts {
         lines.push("add fs".to_string());
@@ -86,6 +94,7 @@ mod tests {
                 quota: Some("10G".to_string()),
             },
             lx_image_path: Some("/images/ubuntu-22.04.tar.gz".to_string()),
+            bhyve_disk_image: None,
             processes: vec![],
             cpu_cap: Some("2.0".to_string()),
             memory_cap: Some("1G".to_string()),
@@ -123,6 +132,7 @@ mod tests {
                 quota: None,
             },
             lx_image_path: None,
+            bhyve_disk_image: None,
             processes: vec![ContainerProcess {
                 name: "web".to_string(),
                 command: vec!["/usr/bin/node".to_string(), "server.js".to_string()],

@@ -2,8 +2,9 @@ use clap::{Parser, Subcommand};
 use reddwarf_apiserver::{ApiError, ApiServer, AppState, Config as ApiConfig, TlsMode};
 use reddwarf_core::{Namespace, ResourceQuantities};
 use reddwarf_runtime::{
-    ApiClient, Ipam, MockRuntime, MockStorageEngine, NodeAgent, NodeAgentConfig,
-    NodeHealthChecker, NodeHealthCheckerConfig, PodController, PodControllerConfig, StorageEngine,
+    ApiClient, DnsServer, DnsServerConfig, Ipam, MockRuntime, MockStorageEngine, NatManager,
+    NodeAgent, NodeAgentConfig, NodeHealthChecker, NodeHealthCheckerConfig, PodController,
+    PodControllerConfig, ServiceController, ServiceControllerConfig, StorageEngine,
     StoragePoolConfig, ZoneBrand,
 };
 use reddwarf_scheduler::scheduler::SchedulerConfig;
@@ -40,6 +41,7 @@ struct TlsArgs {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Commands {
     /// Run the API server only
     Serve {
@@ -81,6 +83,9 @@ enum Commands {
         /// Pod network CIDR for IPAM allocation
         #[arg(long, default_value = "10.88.0.0/16")]
         pod_cidr: String,
+        /// Service ClusterIP CIDR for service IP allocation
+        #[arg(long, default_value = "10.96.0.0/12")]
+        service_cidr: String,
         /// Etherstub name for pod networking
         #[arg(long, default_value = "reddwarf0")]
         etherstub_name: String,
@@ -96,6 +101,9 @@ enum Commands {
         /// Comma-separated list of zone brands this node supports
         #[arg(long, default_value = "reddwarf")]
         supported_brands: String,
+        /// DNS server listen address for service discovery
+        #[arg(long, default_value = "0.0.0.0:10053")]
+        cluster_dns: String,
         #[command(flatten)]
         tls_args: TlsArgs,
     },
@@ -129,15 +137,17 @@ async fn main() -> miette::Result<()> {
             volumes_dataset,
             zonepath_prefix,
             pod_cidr,
+            service_cidr,
             etherstub_name,
             system_reserved_cpu,
             system_reserved_memory,
             max_pods,
             supported_brands,
+            cluster_dns,
             tls_args,
         } => {
-            let reserved_cpu_millicores =
-                ResourceQuantities::parse_cpu(&system_reserved_cpu).map_err(|e| {
+            let reserved_cpu_millicores = ResourceQuantities::parse_cpu(&system_reserved_cpu)
+                .map_err(|e| {
                     miette::miette!(
                         help = "Use a value like '100m' or '0.1' for --system-reserved-cpu",
                         "Invalid --system-reserved-cpu '{}': {}",
@@ -145,15 +155,15 @@ async fn main() -> miette::Result<()> {
                         e
                     )
                 })?;
-            let reserved_memory_bytes =
-                ResourceQuantities::parse_memory(&system_reserved_memory).map_err(|e| {
-                    miette::miette!(
-                        help = "Use a value like '256Mi' or '1Gi' for --system-reserved-memory",
-                        "Invalid --system-reserved-memory '{}': {}",
-                        system_reserved_memory,
-                        e
-                    )
-                })?;
+            let reserved_memory_bytes = ResourceQuantities::parse_memory(&system_reserved_memory)
+                .map_err(|e| {
+                miette::miette!(
+                    help = "Use a value like '256Mi' or '1Gi' for --system-reserved-memory",
+                    "Invalid --system-reserved-memory '{}': {}",
+                    system_reserved_memory,
+                    e
+                )
+            })?;
 
             let supported_brands: Vec<String> = supported_brands
                 .split(',')
@@ -171,11 +181,13 @@ async fn main() -> miette::Result<()> {
                 volumes_dataset.as_deref(),
                 zonepath_prefix.as_deref(),
                 &pod_cidr,
+                &service_cidr,
                 &etherstub_name,
                 reserved_cpu_millicores,
                 reserved_memory_bytes,
                 max_pods,
                 &supported_brands,
+                &cluster_dns,
                 &tls_args,
             )
             .await
@@ -272,16 +284,32 @@ async fn run_agent(
     volumes_dataset: Option<&str>,
     zonepath_prefix: Option<&str>,
     pod_cidr: &str,
+    service_cidr: &str,
     etherstub_name: &str,
     system_reserved_cpu_millicores: i64,
     system_reserved_memory_bytes: i64,
     max_pods: u32,
     supported_brands: &[String],
+    cluster_dns: &str,
     tls_args: &TlsArgs,
 ) -> miette::Result<()> {
     info!("Starting reddwarf agent for node '{}'", node_name);
 
     let state = create_app_state(data_dir)?;
+
+    // Create service IPAM for ClusterIP allocation and attach to state
+    let service_ipam =
+        Ipam::with_prefix(state.storage.clone(), service_cidr, "svc-ipam").map_err(|e| {
+            miette::miette!(
+                "Failed to initialize service IPAM with CIDR '{}': {}",
+                service_cidr,
+                e
+            )
+        })?;
+    let state = Arc::new(AppState {
+        service_ipam: Some(Arc::new(service_ipam)),
+        ..(*state).clone()
+    });
 
     bootstrap_default_namespace(&state).await?;
 
@@ -372,7 +400,7 @@ async fn run_agent(
     };
 
     let controller = PodController::new(
-        runtime,
+        runtime.clone(),
         api_client.clone(),
         state.event_tx.clone(),
         controller_config,
@@ -391,7 +419,8 @@ async fn run_agent(
     node_agent_config.system_reserved_memory_bytes = system_reserved_memory_bytes;
     node_agent_config.max_pods = max_pods;
     node_agent_config.supported_brands = supported_brands.to_vec();
-    let node_agent = NodeAgent::new(api_client.clone(), node_agent_config);
+    let node_agent =
+        NodeAgent::with_runtime(api_client.clone(), node_agent_config, Some(runtime.clone()));
     let agent_token = token.clone();
     let node_agent_handle = tokio::spawn(async move {
         if let Err(e) = node_agent.run(agent_token).await {
@@ -399,7 +428,35 @@ async fn run_agent(
         }
     });
 
-    // 7. Spawn node health checker
+    // 7. Spawn service controller
+    let nat_manager = Arc::new(NatManager::new(etherstub_name));
+    let service_controller = ServiceController::new(
+        state.storage.clone(),
+        state.event_tx.clone(),
+        nat_manager,
+        ServiceControllerConfig::default(),
+    );
+    let service_token = token.clone();
+    let service_handle = tokio::spawn(async move {
+        if let Err(e) = service_controller.run(service_token).await {
+            error!("Service controller error: {}", e);
+        }
+    });
+
+    // 8. Spawn DNS server for service discovery
+    let dns_config = DnsServerConfig {
+        listen_addr: cluster_dns.to_string(),
+        ..DnsServerConfig::default()
+    };
+    let dns_server = DnsServer::new(state.storage.clone(), dns_config);
+    let dns_token = token.clone();
+    let dns_handle = tokio::spawn(async move {
+        if let Err(e) = dns_server.run(dns_token).await {
+            error!("DNS server error: {}", e);
+        }
+    });
+
+    // 9. Spawn node health checker
     let health_checker = NodeHealthChecker::new(api_client, NodeHealthCheckerConfig::default());
     let health_token = token.clone();
     let health_handle = tokio::spawn(async move {
@@ -409,8 +466,8 @@ async fn run_agent(
     });
 
     info!(
-        "All components started. API server on {}, node name: {}, pod CIDR: {}",
-        bind, node_name, pod_cidr
+        "All components started. API server on {}, node name: {}, pod CIDR: {}, DNS on {}",
+        bind, node_name, pod_cidr, cluster_dns
     );
 
     // Wait for shutdown signal (SIGINT or SIGTERM)
@@ -426,6 +483,8 @@ async fn run_agent(
             scheduler_handle,
             controller_handle,
             node_agent_handle,
+            service_handle,
+            dns_handle,
             health_handle,
         );
     })

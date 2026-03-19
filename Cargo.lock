@@ -1495,6 +1495,7 @@ dependencies = [
  "miette",
  "rcgen",
  "reddwarf-core",
+ "reddwarf-runtime",
  "reddwarf-storage",
  "reddwarf-versioning",
  "rustls",

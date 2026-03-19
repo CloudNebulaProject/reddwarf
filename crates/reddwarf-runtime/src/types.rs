@@ -7,6 +7,8 @@ pub enum ZoneBrand {
     Lx,
     /// Custom reddwarf brand (Pod = Zone, containers = supervised processes)
     Reddwarf,
+    /// Bhyve branded zone (hardware virtual machine)
+    Bhyve,
 }
 
 impl ZoneBrand {
@@ -15,6 +17,7 @@ impl ZoneBrand {
         match self {
             ZoneBrand::Lx => "lx",
             ZoneBrand::Reddwarf => "reddwarf",
+            ZoneBrand::Bhyve => "bhyve",
         }
     }
 }
@@ -230,6 +233,8 @@ pub struct ZoneConfig {
     pub storage: ZoneStorageOpts,
     /// LX brand image path (only for Lx brand)
     pub lx_image_path: Option<String>,
+    /// Bhyve disk image path (only for Bhyve brand, e.g., a ZFS zvol device)
+    pub bhyve_disk_image: Option<String>,
     /// Supervised processes (for reddwarf brand)
     pub processes: Vec<ContainerProcess>,
     /// CPU cap (fraction, e.g., "1.0" = 1 CPU)
@@ -277,6 +282,7 @@ mod tests {
     fn test_zone_brand_display() {
         assert_eq!(ZoneBrand::Lx.as_str(), "lx");
         assert_eq!(ZoneBrand::Reddwarf.as_str(), "reddwarf");
+        assert_eq!(ZoneBrand::Bhyve.as_str(), "bhyve");
     }
 
     #[test]

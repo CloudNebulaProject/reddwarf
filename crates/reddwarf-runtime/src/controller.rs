@@ -291,15 +291,13 @@ impl PodController {
                         let mut tracker = self.probe_tracker.lock().await;
                         tracker.register_pod(&pod_key, probes, started_at);
 
-                        let status = tracker
-                            .check_pod(&pod_key, &zone_name, &zone_ip)
-                            .await;
+                        let status = tracker.check_pod(&pod_key, &zone_name, &zone_ip).await;
                         drop(tracker);
 
                         if status.liveness_failed {
-                            let message = status.failure_message.unwrap_or_else(|| {
-                                "Liveness probe failed".to_string()
-                            });
+                            let message = status
+                                .failure_message
+                                .unwrap_or_else(|| "Liveness probe failed".to_string());
                             warn!(
                                 "Liveness probe failed for pod {}/{}: {}",
                                 namespace, pod_name, message
@@ -328,9 +326,9 @@ impl PodController {
                             let mut tracker = self.probe_tracker.lock().await;
                             tracker.unregister_pod(&pod_key);
                         } else if !status.ready {
-                            let message = status.failure_message.unwrap_or_else(|| {
-                                "Readiness probe failed".to_string()
-                            });
+                            let message = status
+                                .failure_message
+                                .unwrap_or_else(|| "Readiness probe failed".to_string());
                             debug!(
                                 "Readiness probe not passing for pod {}/{}: {}",
                                 namespace, pod_name, message
@@ -639,10 +637,7 @@ impl PodController {
 
                 // Finalize — remove the pod from API server storage
                 if let Err(e) = self.api_client.finalize_pod(namespace, pod_name).await {
-                    error!(
-                        "Failed to finalize pod {}/{}: {}",
-                        namespace, pod_name, e
-                    );
+                    error!("Failed to finalize pod {}/{}: {}", namespace, pod_name, e);
                 } else {
                     info!("Pod {}/{} finalized and removed", namespace, pod_name);
                 }
@@ -659,10 +654,7 @@ impl PodController {
             None => return false,
         };
 
-        let grace_secs = pod
-            .metadata
-            .deletion_grace_period_seconds
-            .unwrap_or(30);
+        let grace_secs = pod.metadata.deletion_grace_period_seconds.unwrap_or(30);
 
         let deadline = deletion_ts + chrono::Duration::seconds(grace_secs);
         Utc::now() >= deadline
@@ -768,6 +760,7 @@ impl PodController {
             .and_then(|v| match v.as_str() {
                 "lx" => Some(ZoneBrand::Lx),
                 "reddwarf" => Some(ZoneBrand::Reddwarf),
+                "bhyve" => Some(ZoneBrand::Bhyve),
                 _ => None,
             })
             .unwrap_or_else(|| self.config.default_brand.clone());
@@ -779,6 +772,7 @@ impl PodController {
             network,
             storage: ZoneStorageOpts::default(),
             lx_image_path: None,
+            bhyve_disk_image: None,
             processes,
             cpu_cap,
             memory_cap,
@@ -801,10 +795,7 @@ impl PodController {
             None => return vec![],
         };
 
-        spec.containers
-            .iter()
-            .flat_map(|c| extract_probes(c))
-            .collect()
+        spec.containers.iter().flat_map(extract_probes).collect()
     }
 
     /// Get the pod's IP from its status, falling back to empty string
@@ -820,16 +811,14 @@ impl PodController {
     fn pod_start_time(&self, pod: &Pod) -> Instant {
         // We can't convert k8s Time to std Instant directly. Instead, compute
         // the elapsed duration since start_time and subtract from Instant::now().
-        if let Some(start_time) = pod
-            .status
-            .as_ref()
-            .and_then(|s| s.start_time.as_ref())
-        {
+        if let Some(start_time) = pod.status.as_ref().and_then(|s| s.start_time.as_ref()) {
             let now_utc = Utc::now();
             let started_utc = start_time.0;
             let elapsed = now_utc.signed_duration_since(started_utc);
             if let Ok(elapsed_std) = elapsed.to_std() {
-                return Instant::now().checked_sub(elapsed_std).unwrap_or_else(Instant::now);
+                return Instant::now()
+                    .checked_sub(elapsed_std)
+                    .unwrap_or_else(Instant::now);
             }
         }
         Instant::now()
@@ -1183,11 +1172,10 @@ mod tests {
         let mut pod = Pod::default();
         pod.metadata.name = Some("expired-pod".to_string());
         // Set deletion_timestamp 60 seconds in the past
-        pod.metadata.deletion_timestamp = Some(
-            k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+        pod.metadata.deletion_timestamp =
+            Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
                 Utc::now() - chrono::Duration::seconds(60),
-            ),
-        );
+            ));
         pod.metadata.deletion_grace_period_seconds = Some(30);
 
         assert!(controller.is_grace_period_expired(&pod));
@@ -1344,7 +1332,11 @@ mod tests {
         assert_eq!(zone_config.brand, ZoneBrand::Reddwarf);
     }
 
-    fn make_test_controller_with_runtime() -> (PodController, Arc<crate::mock::MockRuntime>, tempfile::TempDir) {
+    fn make_test_controller_with_runtime() -> (
+        PodController,
+        Arc<crate::mock::MockRuntime>,
+        tempfile::TempDir,
+    ) {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("test-controller-rt.redb");
         let storage = Arc::new(RedbBackend::new(&db_path).unwrap());
@@ -1367,7 +1359,13 @@ mod tests {
             reconcile_interval: Duration::from_secs(30),
         };
 
-        let controller = PodController::new(runtime.clone() as Arc<dyn ZoneRuntime>, api_client, event_tx, config, ipam);
+        let controller = PodController::new(
+            runtime.clone() as Arc<dyn ZoneRuntime>,
+            api_client,
+            event_tx,
+            config,
+            ipam,
+        );
         (controller, runtime, dir)
     }
 
@@ -1473,9 +1471,7 @@ mod tests {
         // Verify the liveness failure path was taken: probes should be unregistered
         let pod_key = "default/liveness-pod";
         let mut tracker = controller.probe_tracker.lock().await;
-        let status = tracker
-            .check_pod(pod_key, &zone_name, "10.88.0.2")
-            .await;
+        let status = tracker.check_pod(pod_key, &zone_name, "10.88.0.2").await;
         // No probes registered → default status (ready=true, liveness_failed=false)
         // This confirms the unregister happened, which only occurs on liveness failure
         assert!(status.ready);

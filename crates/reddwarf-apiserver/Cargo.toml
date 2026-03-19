@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 reddwarf-core = { workspace = true }
+reddwarf-runtime = { workspace = true }
 reddwarf-storage = { workspace = true }
 reddwarf-versioning = { workspace = true }
 axum = { workspace = true }

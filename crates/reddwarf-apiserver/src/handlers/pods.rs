@@ -374,9 +374,7 @@ mod tests {
 
         // Set deletion metadata
         pod.metadata.deletion_timestamp = Some(
-            reddwarf_core::k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
-                chrono::Utc::now(),
-            ),
+            reddwarf_core::k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(chrono::Utc::now()),
         );
         pod.metadata.deletion_grace_period_seconds = Some(30);
         let status = pod.status.get_or_insert_with(Default::default);
@@ -410,14 +408,10 @@ mod tests {
         // First delete: set deletion_timestamp
         let mut pod: Pod = get_resource(&*state, &key).await.unwrap();
         pod.metadata.deletion_timestamp = Some(
-            reddwarf_core::k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
-                chrono::Utc::now(),
-            ),
+            reddwarf_core::k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(chrono::Utc::now()),
         );
         pod.metadata.deletion_grace_period_seconds = Some(30);
-        pod.status
-            .get_or_insert_with(Default::default)
-            .phase = Some("Terminating".to_string());
+        pod.status.get_or_insert_with(Default::default).phase = Some("Terminating".to_string());
         update_resource(&*state, pod).await.unwrap();
 
         // Second "delete" attempt should see deletion_timestamp is already set
@@ -467,13 +461,9 @@ mod tests {
 
         let mut pod: Pod = get_resource(&*state, &key).await.unwrap();
         pod.metadata.deletion_timestamp = Some(
-            reddwarf_core::k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
-                chrono::Utc::now(),
-            ),
+            reddwarf_core::k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(chrono::Utc::now()),
         );
-        pod.status
-            .get_or_insert_with(Default::default)
-            .phase = Some("Terminating".to_string());
+        pod.status.get_or_insert_with(Default::default).phase = Some("Terminating".to_string());
         update_resource(&*state, pod).await.unwrap();
 
         // Should get a MODIFIED event

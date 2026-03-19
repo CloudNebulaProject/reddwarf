@@ -435,7 +435,10 @@ mod tests {
         let filter = ZoneBrandMatch;
         let result = filter.filter(&context, &node);
         assert!(!result.passed);
-        assert!(result.reason.unwrap().contains("does not support zone brand 'lx'"));
+        assert!(result
+            .reason
+            .unwrap()
+            .contains("does not support zone brand 'lx'"));
     }
 
     #[test]

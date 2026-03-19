@@ -154,10 +154,7 @@ mod tests {
             "512M"
         );
         // Exact KiB
-        assert_eq!(
-            ResourceQuantities::memory_as_zone_cap(256 * 1024),
-            "256K"
-        );
+        assert_eq!(ResourceQuantities::memory_as_zone_cap(256 * 1024), "256K");
         // 1500 MiB = not a clean GiB, falls to MiB
         assert_eq!(
             ResourceQuantities::memory_as_zone_cap(1500 * 1024 * 1024),
