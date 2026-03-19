@@ -15,4 +15,4 @@ pub mod types;
 // Re-export commonly used types
 pub use error::{Result, SchedulerError};
 pub use scheduler::Scheduler;
-pub use types::{FilterResult, SchedulingContext, ScoreResult};
+pub use types::{FilterResult, NodeAllocatedResources, SchedulingContext, ScoreResult};

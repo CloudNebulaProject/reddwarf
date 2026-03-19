@@ -38,6 +38,9 @@ impl ScoreFunction for LeastAllocated {
             return ScoreResult::new(node_name, 0);
         }
 
+        // Get already-allocated resources on this node
+        let already_used = context.node_allocated(&node_name);
+
         // Get pod requested resources
         let pod_spec = match &context.pod.spec {
             Some(spec) => spec,
@@ -63,23 +66,19 @@ impl ScoreFunction for LeastAllocated {
             }
         }
 
-        // Calculate remaining resources after scheduling this pod
-        let remaining_cpu = node_resources.cpu_millicores - total_cpu;
-        let remaining_memory = node_resources.memory_bytes - total_memory;
+        // Total usage after scheduling = already used + this pod's requests
+        let used_cpu = already_used.cpu_millicores + total_cpu;
+        let used_memory = already_used.memory_bytes + total_memory;
 
         // Calculate utilization percentage for each resource
         let cpu_utilization = if node_resources.cpu_millicores > 0 {
-            ((node_resources.cpu_millicores - remaining_cpu) as f64
-                / node_resources.cpu_millicores as f64)
-                * 100.0
+            (used_cpu as f64 / node_resources.cpu_millicores as f64) * 100.0
         } else {
             100.0
         };
 
         let memory_utilization = if node_resources.memory_bytes > 0 {
-            ((node_resources.memory_bytes - remaining_memory) as f64
-                / node_resources.memory_bytes as f64)
-                * 100.0
+            (used_memory as f64 / node_resources.memory_bytes as f64) * 100.0
         } else {
             100.0
         };
@@ -90,8 +89,9 @@ impl ScoreFunction for LeastAllocated {
         let score = (100.0 - avg_utilization).clamp(0.0, 100.0) as i32;
 
         debug!(
-            "Node {} score: {} (CPU util: {:.1}%, Memory util: {:.1}%)",
-            node_name, score, cpu_utilization, memory_utilization
+            "Node {} score: {} (CPU util: {:.1}%, Memory util: {:.1}%, already used: {}m CPU, {} mem)",
+            node_name, score, cpu_utilization, memory_utilization,
+            already_used.cpu_millicores, already_used.memory_bytes
         );
 
         ScoreResult::new(node_name, score)
@@ -128,6 +128,9 @@ impl ScoreFunction for BalancedAllocation {
             return ScoreResult::new(node_name, 0);
         }
 
+        // Get already-allocated resources on this node
+        let already_used = context.node_allocated(&node_name);
+
         // Get pod requested resources
         let pod_spec = match &context.pod.spec {
             Some(spec) => spec,
@@ -153,9 +156,12 @@ impl ScoreFunction for BalancedAllocation {
             }
         }
 
-        // Calculate utilization after scheduling
-        let cpu_fraction = total_cpu as f64 / node_resources.cpu_millicores as f64;
-        let memory_fraction = total_memory as f64 / node_resources.memory_bytes as f64;
+        // Total utilization after scheduling = already used + this pod
+        let used_cpu = already_used.cpu_millicores + total_cpu;
+        let used_memory = already_used.memory_bytes + total_memory;
+
+        let cpu_fraction = used_cpu as f64 / node_resources.cpu_millicores as f64;
+        let memory_fraction = used_memory as f64 / node_resources.memory_bytes as f64;
 
         // Prefer balanced resource usage (CPU and memory usage should be similar)
         let variance = (cpu_fraction - memory_fraction).abs();

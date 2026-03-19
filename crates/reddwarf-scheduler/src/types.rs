@@ -1,5 +1,17 @@
 pub use reddwarf_core::ResourceQuantities;
 use reddwarf_core::{Node, Pod};
+use std::collections::HashMap;
+
+/// Per-node resource usage from already-scheduled pods
+#[derive(Debug, Clone, Default)]
+pub struct NodeAllocatedResources {
+    /// Total CPU millicores requested by pods on this node
+    pub cpu_millicores: i64,
+    /// Total memory bytes requested by pods on this node
+    pub memory_bytes: i64,
+    /// Number of pods currently scheduled on this node
+    pub pod_count: u32,
+}
 
 /// Scheduling context containing pod and available nodes
 #[derive(Debug, Clone)]
@@ -8,12 +20,41 @@ pub struct SchedulingContext {
     pub pod: Pod,
     /// Available nodes
     pub nodes: Vec<Node>,
+    /// Resources already allocated on each node (by node name)
+    pub allocated: HashMap<String, NodeAllocatedResources>,
 }
 
 impl SchedulingContext {
     /// Create a new scheduling context
     pub fn new(pod: Pod, nodes: Vec<Node>) -> Self {
-        Self { pod, nodes }
+        Self {
+            pod,
+            nodes,
+            allocated: HashMap::new(),
+        }
+    }
+
+    /// Create a scheduling context with pre-computed allocated resources
+    pub fn with_allocated(
+        pod: Pod,
+        nodes: Vec<Node>,
+        allocated: HashMap<String, NodeAllocatedResources>,
+    ) -> Self {
+        Self {
+            pod,
+            nodes,
+            allocated,
+        }
+    }
+
+    /// Get the allocated resources for a node, defaulting to zero
+    pub fn node_allocated(&self, node_name: &str) -> &NodeAllocatedResources {
+        static DEFAULT: NodeAllocatedResources = NodeAllocatedResources {
+            cpu_millicores: 0,
+            memory_bytes: 0,
+            pod_count: 0,
+        };
+        self.allocated.get(node_name).unwrap_or(&DEFAULT)
     }
 }
 

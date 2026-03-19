@@ -1,10 +1,11 @@
 use crate::filter::{default_filters, FilterPredicate};
 use crate::score::{calculate_weighted_score, default_scores, ScoreFunction};
-use crate::types::SchedulingContext;
+use crate::types::{NodeAllocatedResources, SchedulingContext};
 use crate::{Result, SchedulerError};
-use reddwarf_core::{Node, Pod, ResourceEvent};
+use reddwarf_core::{Node, Pod, ResourceEvent, ResourceQuantities};
 use reddwarf_storage::{KVStore, KeyEncoder, RedbBackend};
 use reddwarf_versioning::{Change, CommitBuilder, VersionStore};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -98,6 +99,9 @@ impl Scheduler {
 
         info!("Found {} available nodes", nodes.len());
 
+        // Compute resources already allocated on each node from scheduled pods
+        let mut allocated = self.compute_allocated_resources().await?;
+
         // Schedule each pod
         for pod in unscheduled_pods {
             let pod_name = pod
@@ -107,9 +111,34 @@ impl Scheduler {
                 .unwrap_or(&"unknown".to_string())
                 .clone();
 
-            match self.schedule_pod(pod, &nodes).await {
+            match self
+                .schedule_pod(pod.clone(), &nodes, &allocated)
+                .await
+            {
                 Ok(node_name) => {
                     info!("Scheduled pod {} to node {}", pod_name, node_name);
+                    // Update allocated resources so the next pod in this cycle
+                    // sees an accurate picture
+                    let entry = allocated.entry(node_name).or_default();
+                    entry.pod_count += 1;
+                    if let Some(spec) = &pod.spec {
+                        for container in &spec.containers {
+                            if let Some(resources) = &container.resources {
+                                if let Some(requests) = &resources.requests {
+                                    entry.cpu_millicores += requests
+                                        .get("cpu")
+                                        .and_then(|s| ResourceQuantities::parse_cpu(&s.0).ok())
+                                        .unwrap_or(0);
+                                    entry.memory_bytes += requests
+                                        .get("memory")
+                                        .and_then(|s| {
+                                            ResourceQuantities::parse_memory(&s.0).ok()
+                                        })
+                                        .unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
                 }
                 Err(e) => {
                     error!("Failed to schedule pod {}: {}", pod_name, e);
@@ -160,8 +189,63 @@ impl Scheduler {
         Ok(nodes)
     }
 
+    /// Compute per-node allocated resources by summing requests of all scheduled pods
+    async fn compute_allocated_resources(
+        &self,
+    ) -> Result<HashMap<String, NodeAllocatedResources>> {
+        let prefix = KeyEncoder::encode_prefix("v1", "Pod", None);
+        let results = self.storage.as_ref().scan(prefix.as_bytes())?;
+
+        let mut allocated: HashMap<String, NodeAllocatedResources> = HashMap::new();
+
+        for (_key, data) in results.iter() {
+            let pod: Pod = match serde_json::from_slice(data) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+
+            // Only count pods that are already scheduled to a node
+            let node_name = match pod.spec.as_ref().and_then(|s| s.node_name.as_ref()) {
+                Some(n) => n.clone(),
+                None => continue,
+            };
+
+            let entry = allocated.entry(node_name).or_default();
+            entry.pod_count += 1;
+
+            if let Some(spec) = &pod.spec {
+                for container in &spec.containers {
+                    if let Some(resources) = &container.resources {
+                        if let Some(requests) = &resources.requests {
+                            entry.cpu_millicores += requests
+                                .get("cpu")
+                                .and_then(|s| ResourceQuantities::parse_cpu(&s.0).ok())
+                                .unwrap_or(0);
+                            entry.memory_bytes += requests
+                                .get("memory")
+                                .and_then(|s| ResourceQuantities::parse_memory(&s.0).ok())
+                                .unwrap_or(0);
+                        }
+                    }
+                }
+            }
+        }
+
+        debug!(
+            "Computed allocated resources for {} nodes",
+            allocated.len()
+        );
+
+        Ok(allocated)
+    }
+
     /// Schedule a single pod
-    async fn schedule_pod(&self, mut pod: Pod, nodes: &[Node]) -> Result<String> {
+    async fn schedule_pod(
+        &self,
+        mut pod: Pod,
+        nodes: &[Node],
+        allocated: &HashMap<String, NodeAllocatedResources>,
+    ) -> Result<String> {
         let pod_name = pod
             .metadata
             .name
@@ -169,7 +253,8 @@ impl Scheduler {
             .ok_or_else(|| SchedulerError::internal_error("Pod has no name"))?
             .clone();
 
-        let context = SchedulingContext::new(pod.clone(), nodes.to_vec());
+        let context =
+            SchedulingContext::with_allocated(pod.clone(), nodes.to_vec(), allocated.clone());
 
         // Phase 1: Filter nodes
         let mut feasible_nodes = Vec::new();
@@ -354,6 +439,7 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::NodeAllocatedResources;
     use reddwarf_core::WatchEventType;
     use reddwarf_storage::RedbBackend;
     use reddwarf_versioning::VersionStore;
@@ -468,7 +554,8 @@ mod tests {
         store_pod(&scheduler, &pod);
 
         // Schedule pod
-        let result = scheduler.schedule_pod(pod, &nodes).await;
+        let allocated = HashMap::new();
+        let result = scheduler.schedule_pod(pod, &nodes, &allocated).await;
 
         assert!(result.is_ok());
         let node_name = result.unwrap();
@@ -486,9 +573,41 @@ mod tests {
         let pod = create_test_pod("test-pod", "default", "2", "2Gi");
 
         // Schedule pod should fail
-        let result = scheduler.schedule_pod(pod, &nodes).await;
+        let allocated = HashMap::new();
+        let result = scheduler.schedule_pod(pod, &nodes, &allocated).await;
 
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_schedule_pod_respects_allocated_resources() {
+        let (scheduler, _rx) = create_test_scheduler();
+
+        // Node with 4 CPU, 8Gi memory
+        let nodes = vec![
+            create_test_node("node1", "4", "8Gi"),
+            create_test_node("node2", "4", "8Gi"),
+        ];
+
+        // node1 already has 3.5 CPU allocated, node2 is empty
+        let mut allocated = HashMap::new();
+        allocated.insert(
+            "node1".to_string(),
+            NodeAllocatedResources {
+                cpu_millicores: 3500,
+                memory_bytes: 4 * 1024 * 1024 * 1024,
+                pod_count: 3,
+            },
+        );
+
+        let pod = create_test_pod("test-pod", "default", "1", "1Gi");
+        store_pod(&scheduler, &pod);
+
+        // node1 only has 500m free, pod needs 1000m → node1 should be filtered out
+        // Pod should land on node2
+        let result = scheduler.schedule_pod(pod, &nodes, &allocated).await;
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), "node2");
     }
 
     #[tokio::test]

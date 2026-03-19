@@ -1468,6 +1468,7 @@ dependencies = [
 name = "reddwarf"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
  "miette",
  "reddwarf-apiserver",

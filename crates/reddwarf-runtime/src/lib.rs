@@ -7,6 +7,7 @@ pub mod command;
 pub mod controller;
 pub mod dns;
 pub mod error;
+pub mod image;
 #[cfg(target_os = "illumos")]
 pub mod illumos;
 pub mod mock;
@@ -37,6 +38,9 @@ pub use types::{
 #[cfg(target_os = "illumos")]
 pub use storage::ZfsStorageEngine;
 pub use storage::{MockStorageEngine, StorageEngine, VolumeInfo};
+
+// Re-export image types
+pub use image::{ImageCatalog, ImageEntry, ImageType};
 
 // Re-export controller and agent types
 pub use api_client::ApiClient;

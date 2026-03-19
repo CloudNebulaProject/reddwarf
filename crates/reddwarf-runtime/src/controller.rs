@@ -1,5 +1,6 @@
 use crate::api_client::ApiClient;
 use crate::error::{Result, RuntimeError};
+use crate::image::{ImageCatalog, ImageType};
 use crate::network::{vnic_name_for_pod, Ipam};
 use crate::probes::executor::ProbeExecutor;
 use crate::probes::tracker::ProbeTracker;
@@ -42,6 +43,7 @@ pub struct PodController {
     config: PodControllerConfig,
     ipam: Ipam,
     probe_tracker: Mutex<ProbeTracker>,
+    image_catalog: Option<Arc<ImageCatalog>>,
 }
 
 impl PodController {
@@ -61,6 +63,29 @@ impl PodController {
             config,
             ipam,
             probe_tracker,
+            image_catalog: None,
+        }
+    }
+
+    /// Create a pod controller with an image catalog for resolving container images
+    pub fn with_image_catalog(
+        runtime: Arc<dyn ZoneRuntime>,
+        api_client: Arc<ApiClient>,
+        event_tx: broadcast::Sender<ResourceEvent>,
+        config: PodControllerConfig,
+        ipam: Ipam,
+        image_catalog: Arc<ImageCatalog>,
+    ) -> Self {
+        let probe_executor = ProbeExecutor::new(Arc::clone(&runtime));
+        let probe_tracker = Mutex::new(ProbeTracker::new(probe_executor));
+        Self {
+            runtime,
+            api_client,
+            event_tx,
+            config,
+            ipam,
+            probe_tracker,
+            image_catalog: Some(image_catalog),
         }
     }
 
@@ -765,13 +790,42 @@ impl PodController {
             })
             .unwrap_or_else(|| self.config.default_brand.clone());
 
+        // Resolve container image to local path via image catalog
+        let (mut lx_image_path, mut storage_opts) = (None, ZoneStorageOpts::default());
+        if let Some(ref catalog) = self.image_catalog {
+            if let Some(first_container) = spec.containers.first() {
+                let image_ref = first_container.image.as_deref().unwrap_or("");
+                if !image_ref.is_empty() {
+                    match catalog.resolve(image_ref) {
+                        Ok(Some(entry)) => {
+                            debug!("Resolved image '{}' to local path '{}'", image_ref, entry.path);
+                            match entry.image_type {
+                                ImageType::Tarball => {
+                                    lx_image_path = Some(entry.path);
+                                }
+                                ImageType::ZfsSnapshot => {
+                                    storage_opts.clone_from = Some(entry.path);
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            warn!("Image '{}' not found in local catalog", image_ref);
+                        }
+                        Err(e) => {
+                            warn!("Failed to resolve image '{}': {}", image_ref, e);
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(ZoneConfig {
             zone_name,
             brand,
             zonepath,
             network,
-            storage: ZoneStorageOpts::default(),
-            lx_image_path: None,
+            storage: storage_opts,
+            lx_image_path,
             bhyve_disk_image: None,
             processes,
             cpu_cap,

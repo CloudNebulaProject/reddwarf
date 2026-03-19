@@ -16,7 +16,7 @@
 | Memory limits to capped-memory | DONE | Aggregates across containers, illumos G/M/K suffixes |
 | Network to Crossbow VNIC | DONE | `dladm create-etherstub`, `create-vnic`, per-pod VNIC+IP |
 | Volumes to ZFS datasets | DONE | Create, destroy, clone, quota, snapshot support |
-| Image pull / clone | PARTIAL | ZFS clone works; LX tarball `-s` works. Missing: no image pull/registry, no `.zar` archive, no golden image bootstrap |
+| Image pull / clone | DONE | ZFS clone works; LX tarball `-s` works. `ImageCatalog` backed by KVStore with register/resolve/list/delete. CLI `image import`/`list`/`delete` subcommands. Controller resolves container `image` field to local path (tarball → `lx_image_path`, ZFS snapshot → `clone_from`). Missing: remote registry pull, `.zar` archive format |
 | Health probes (zlogin) | DONE | exec-in-zone via `zlogin`, liveness/readiness/startup probes with exec/HTTP/TCP actions, probe tracker state machine integrated into reconcile loop. v1 limitation: probes run at reconcile cadence, not per-probe `periodSeconds` |
 
 ## 2. Reconciliation / Controller Loop
@@ -72,7 +72,7 @@
 |---|---|---|
 | Versioned bind_pod() | DONE | Fixed in `c50ecb2` — creates versioned commits |
 | Zone brand constraints | DONE | `ZoneBrandMatch` filter checks `reddwarf.io/zone-brand` annotation vs `reddwarf.io/zone-brands` node label. Done in `4c7f50a` |
-| Actual resource usage | NOT DONE | Only compares requests vs static allocatable — no runtime metrics |
+| Actual resource usage | DONE | Scheduler computes per-node allocated resources by summing requests of all scheduled pods. Filters and scorers subtract used from allocatable. Pod count limits enforced. Allocated resources updated within each scheduling cycle for multi-pod batches |
 
 ---
 
@@ -90,7 +90,7 @@
 ### Medium (limits functionality)
 - [x] Service networking — ClusterIP IPAM, ServiceController endpoint tracking, ipnat NAT rules, embedded DNS server
 - [x] Health probes — exec/HTTP/TCP liveness/readiness/startup probes via zlogin
-- [ ] Image management — no pull/registry, no `.zar` support, no golden image bootstrap
+- [x] Image management — local catalog with register/resolve/list/delete, CLI `image import/list/delete`, controller image resolution
 - [x] Dynamic node resources — done in `d3eb0b2`
 
 ### Low (nice to have)

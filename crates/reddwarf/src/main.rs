@@ -2,10 +2,10 @@ use clap::{Parser, Subcommand};
 use reddwarf_apiserver::{ApiError, ApiServer, AppState, Config as ApiConfig, TlsMode};
 use reddwarf_core::{Namespace, ResourceQuantities};
 use reddwarf_runtime::{
-    ApiClient, DnsServer, DnsServerConfig, Ipam, MockRuntime, MockStorageEngine, NatManager,
-    NodeAgent, NodeAgentConfig, NodeHealthChecker, NodeHealthCheckerConfig, PodController,
-    PodControllerConfig, ServiceController, ServiceControllerConfig, StorageEngine,
-    StoragePoolConfig, ZoneBrand,
+    ApiClient, DnsServer, DnsServerConfig, ImageCatalog, ImageEntry, ImageType, Ipam, MockRuntime,
+    MockStorageEngine, NatManager, NodeAgent, NodeAgentConfig, NodeHealthChecker,
+    NodeHealthCheckerConfig, PodController, PodControllerConfig, ServiceController,
+    ServiceControllerConfig, StorageEngine, StoragePoolConfig, ZoneBrand,
 };
 use reddwarf_scheduler::scheduler::SchedulerConfig;
 use reddwarf_scheduler::Scheduler;
@@ -38,6 +38,35 @@ struct TlsArgs {
     /// Path to a PEM-encoded TLS private key (requires --tls)
     #[arg(long, requires = "tls")]
     tls_key: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum ImageCommands {
+    /// Import a local tarball or ZFS snapshot as an image
+    Import {
+        /// Image name (e.g., "ubuntu")
+        #[arg(long)]
+        name: String,
+        /// Image tag (e.g., "22.04")
+        #[arg(long, default_value = "latest")]
+        tag: String,
+        /// Image type: "tarball" or "zfs-snapshot"
+        #[arg(long, default_value = "tarball")]
+        image_type: String,
+        /// Path to the tarball file or ZFS snapshot name
+        path: String,
+    },
+    /// List all registered images
+    List,
+    /// Remove an image from the catalog
+    Delete {
+        /// Image name
+        #[arg(long)]
+        name: String,
+        /// Image tag
+        #[arg(long, default_value = "latest")]
+        tag: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -107,6 +136,14 @@ enum Commands {
         #[command(flatten)]
         tls_args: TlsArgs,
     },
+    /// Manage local container images
+    Image {
+        /// Path to the redb database file
+        #[arg(long, default_value = "./reddwarf.redb")]
+        data_dir: String,
+        #[command(subcommand)]
+        action: ImageCommands,
+    },
 }
 
 #[tokio::main]
@@ -127,6 +164,7 @@ async fn main() -> miette::Result<()> {
             data_dir,
             tls_args,
         } => run_serve(&bind, &data_dir, &tls_args).await,
+        Commands::Image { data_dir, action } => run_image_command(&data_dir, action),
         Commands::Agent {
             node_name,
             bind,
@@ -233,6 +271,84 @@ fn tls_mode_from_args(args: &TlsArgs, data_dir: &str) -> miette::Result<TlsMode>
             "When using --tls, you must supply both --tls-cert and --tls-key together"
         )),
     }
+}
+
+/// Handle image management subcommands
+fn run_image_command(data_dir: &str, action: ImageCommands) -> miette::Result<()> {
+    let storage = Arc::new(
+        RedbBackend::new(std::path::Path::new(data_dir))
+            .map_err(|e| miette::miette!("Failed to open storage at '{}': {}", data_dir, e))?,
+    );
+    let catalog = ImageCatalog::new(storage);
+
+    match action {
+        ImageCommands::Import {
+            name,
+            tag,
+            image_type,
+            path,
+        } => {
+            let image_type = match image_type.as_str() {
+                "tarball" => ImageType::Tarball,
+                "zfs-snapshot" => ImageType::ZfsSnapshot,
+                other => {
+                    return Err(miette::miette!(
+                        help = "Use 'tarball' or 'zfs-snapshot'",
+                        "Unknown image type: '{}'",
+                        other
+                    ))
+                }
+            };
+
+            let entry = ImageEntry {
+                name: name.clone(),
+                tag: tag.clone(),
+                image_type,
+                path: path.clone(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+            };
+
+            catalog
+                .register(entry)
+                .map_err(|e| miette::miette!("Failed to register image: {}", e))?;
+            info!("Registered image {}:{} from {}", name, tag, path);
+        }
+        ImageCommands::List => {
+            let images = catalog
+                .list()
+                .map_err(|e| miette::miette!("Failed to list images: {}", e))?;
+            if images.is_empty() {
+                println!("No images registered");
+            } else {
+                println!("{:<30} {:<10} {:<15} {}", "NAME:TAG", "TYPE", "CREATED", "PATH");
+                for img in &images {
+                    let type_str = match img.image_type {
+                        ImageType::Tarball => "tarball",
+                        ImageType::ZfsSnapshot => "zfs-snapshot",
+                    };
+                    println!(
+                        "{:<30} {:<10} {:<15} {}",
+                        img.reference(),
+                        type_str,
+                        &img.created_at[..10.min(img.created_at.len())],
+                        img.path
+                    );
+                }
+            }
+        }
+        ImageCommands::Delete { name, tag } => {
+            let deleted = catalog
+                .delete(&name, &tag)
+                .map_err(|e| miette::miette!("Failed to delete image: {}", e))?;
+            if deleted {
+                info!("Deleted image {}:{}", name, tag);
+            } else {
+                return Err(miette::miette!("Image {}:{} not found", name, tag));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// Run only the API server
@@ -399,12 +515,16 @@ async fn run_agent(
         reconcile_interval: std::time::Duration::from_secs(30),
     };
 
-    let controller = PodController::new(
+    // 5b. Create image catalog for resolving container images
+    let image_catalog = Arc::new(ImageCatalog::new(state.storage.clone()));
+
+    let controller = PodController::with_image_catalog(
         runtime.clone(),
         api_client.clone(),
         state.event_tx.clone(),
         controller_config,
         ipam,
+        image_catalog,
     );
     let controller_token = token.clone();
     let controller_handle = tokio::spawn(async move {

@@ -33,6 +33,11 @@ impl FilterPredicate for PodFitsResources {
 
         let node_resources = ResourceQuantities::from_k8s_resource_map(&allocatable);
 
+        // Subtract resources already allocated to pods on this node
+        let already_used = context.node_allocated(&node_name);
+        let available_cpu = node_resources.cpu_millicores - already_used.cpu_millicores;
+        let available_memory = node_resources.memory_bytes - already_used.memory_bytes;
+
         // Get pod requested resources
         let pod_spec = match &context.pod.spec {
             Some(spec) => spec,
@@ -59,31 +64,54 @@ impl FilterPredicate for PodFitsResources {
         }
 
         debug!(
-            "Node {} has CPU: {} milli, Memory: {} bytes",
-            node_name, node_resources.cpu_millicores, node_resources.memory_bytes
+            "Node {} has CPU: {} milli (used: {}), Memory: {} bytes (used: {})",
+            node_name,
+            node_resources.cpu_millicores,
+            already_used.cpu_millicores,
+            node_resources.memory_bytes,
+            already_used.memory_bytes
         );
         debug!(
             "Pod requests CPU: {} milli, Memory: {} bytes",
             total_cpu, total_memory
         );
 
-        // Check if node has enough resources
-        if total_cpu > node_resources.cpu_millicores {
+        // Check if node has enough remaining resources
+        if total_cpu > available_cpu {
             return FilterResult::fail(
                 node_name,
                 format!(
-                    "Insufficient CPU: requested {} milli, available {} milli",
-                    total_cpu, node_resources.cpu_millicores
+                    "Insufficient CPU: requested {} milli, available {} milli (allocatable {} - used {})",
+                    total_cpu, available_cpu, node_resources.cpu_millicores, already_used.cpu_millicores
                 ),
             );
         }
 
-        if total_memory > node_resources.memory_bytes {
+        if total_memory > available_memory {
             return FilterResult::fail(
                 node_name,
                 format!(
-                    "Insufficient memory: requested {} bytes, available {} bytes",
-                    total_memory, node_resources.memory_bytes
+                    "Insufficient memory: requested {} bytes, available {} bytes (allocatable {} - used {})",
+                    total_memory, available_memory, node_resources.memory_bytes, already_used.memory_bytes
+                ),
+            );
+        }
+
+        // Check pod count limit
+        let max_pods = node
+            .status
+            .as_ref()
+            .and_then(|s| s.allocatable.as_ref())
+            .and_then(|a| a.get("pods"))
+            .and_then(|q| q.0.parse::<u32>().ok())
+            .unwrap_or(110);
+
+        if already_used.pod_count >= max_pods {
+            return FilterResult::fail(
+                node_name,
+                format!(
+                    "Maximum pod count reached: {} pods (limit {})",
+                    already_used.pod_count, max_pods
                 ),
             );
         }
